@@ -1,7 +1,7 @@
 {
   "services": {
     "app": { "root": "." },
-    "backend": { "root": "backend" }
+    "backend": { "root": "backend", "entrypoint": "server.js" }
   },
   "rewrites": [
     { "source": "/api/(.*)", "destination": { "service": "backend" } },
