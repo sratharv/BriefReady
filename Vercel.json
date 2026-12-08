@@ -1,0 +1,10 @@
+{
+  "services": {
+    "app": { "root": "." },
+    "backend": { "root": "backend" }
+  },
+  "rewrites": [
+    { "source": "/api/(.*)", "destination": { "service": "backend" } },
+    { "source": "/(.*)", "destination": { "service": "app" } }
+  ]
+}
