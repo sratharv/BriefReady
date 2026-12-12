@@ -1,13 +1,27 @@
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Sparkles, FileText, CheckCircle2, AlertCircle,
   CircleHelp, Copy, RotateCcw, ClipboardList,
-  MessageSquare, Zap, ShieldCheck
+  MessageSquare, Zap, ShieldCheck, Download,
+  History, Save, Trash2, ArrowLeft, Check
 } from "lucide-react";
 import "./App.css";
 
+const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
+
 const example = `Build a modern e-commerce website with user login, shopping cart and payment functionality. It should be responsive and delivered quickly.`;
+
+const HISTORY_KEY = "briefready_history";
+
+function readHistory() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]");
+    return Array.isArray(saved) ? saved : [];
+  } catch {
+    return [];
+  }
+}
 
 function App() {
   const [request, setRequest] = useState("");
@@ -15,44 +29,228 @@ function App() {
   const [result, setResult] = useState(null);
   const [activeTab, setActiveTab] = useState("all");
   const [copied, setCopied] = useState(false);
+  const [answers, setAnswers] = useState({});
+  const [history, setHistory] = useState(readHistory);
+  const [showHistory, setShowHistory] = useState(false);
+  const [notice, setNotice] = useState("");
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(HISTORY_KEY, JSON.stringify(history));
+    } catch {
+      setNotice("Browser storage is full. Some history may not be saved.");
+    }
+  }, [history]);
+
+  function list(value) {
+    return Array.isArray(value) ? value : [];
+  }
+
+  function getItemName(item) {
+    if (typeof item === "string") return item;
+    return item?.item || item?.requirement || item?.phrase || "Requirement";
+  }
+
+  function saveToHistory(data, originalRequest) {
+    const entry = {
+      id: Date.now(),
+      request: originalRequest,
+      result: data,
+      savedAt: new Date().toLocaleString()
+    };
+
+    setHistory(previous => [
+      entry,
+      ...previous.filter(item => item.request !== originalRequest)
+    ].slice(0, 30));
+  }
 
   async function analyseRequest() {
     if (!request.trim()) {
-      alert("Please enter a project request first.");
+      setNotice("Please enter a project request first.");
       return;
     }
 
+    if (loading) return;
+
     setLoading(true);
+    setNotice("");
     setResult(null);
+    setAnswers({});
+    setActiveTab("all");
 
     try {
-      const response = await fetch("http://localhost:5000/api/analyze", {
+      const response = await fetch(`${API_URL}/api/analyze`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ request })
+        body: JSON.stringify({ request: request.trim() })
       });
 
-      if (!response.ok) throw new Error("Analysis failed");
-
       const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error || "Analysis failed.");
+      }
+
       setResult(data);
-    } catch {
-      alert("Unable to analyse request. Please check that the backend is running.");
+      saveToHistory(data, request.trim());
+    } catch (error) {
+      setNotice(error.message || "Unable to analyse request. Check the backend connection.");
     } finally {
       setLoading(false);
     }
   }
 
-  function copyText() {
-    if (!result) return;
-    const text = JSON.stringify(result, null, 2);
-    navigator.clipboard.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+  function updateAnswer(id, value) {
+    setAnswers(previous => ({
+      ...previous,
+      [id]: value
+    }));
+  }
+
+  function submitAnswer(question) {
+    const answer = (answers[question.id] || "").trim();
+
+    if (!answer) {
+      setNotice("Please enter an answer before updating.");
+      return;
+    }
+
+    setResult(previous => {
+      if (!previous) return previous;
+
+      const updated = { ...previous };
+
+      const confirmed = list(previous.confirmed);
+      const unclear = list(previous.unclear);
+      const missing = list(previous.missing);
+
+      const newRequirement = {
+        id: `answered-${question.id}`,
+        item: question.requirement || question.question,
+        source: `Client answer: ${answer}`,
+        reason: "Confirmed through the client's answer."
+      };
+
+      updated.confirmed = [
+        ...confirmed.filter(item =>
+          getItemName(item).toLowerCase() !==
+          (question.requirement || "").toLowerCase()
+        ),
+        newRequirement
+      ];
+
+      if (question.category === "unclear") {
+        updated.unclear = unclear.filter(item =>
+          getItemName(item).toLowerCase() !==
+          (question.requirement || "").toLowerCase()
+        );
+      }
+
+      if (question.category === "missing") {
+        updated.missing = missing.filter(item =>
+          getItemName(item).toLowerCase() !==
+          (question.requirement || "").toLowerCase()
+        );
+      }
+
+      updated.questions = list(previous.questions).filter(
+        item => item.id !== question.id
+      );
+
+      updated.project_brief =
+        `${previous.project_brief || ""}\n\nConfirmed through client answer:\n- ${question.requirement || question.question}: ${answer}`;
+
+      saveToHistory(updated, request);
+
+      return updated;
+    });
+
+    setAnswers(previous => ({
+      ...previous,
+      [question.id]: ""
+    }));
+
+    setNotice("Answer saved and brief updated.");
   }
 
   function updateBrief(value) {
-    setResult({ ...result, project_brief: value });
+    setResult(previous => {
+      if (!previous) return previous;
+
+      const updated = { ...previous, project_brief: value };
+      saveToHistory(updated, request);
+      return updated;
+    });
+  }
+
+  function openHistory(entry) {
+    setRequest(entry.request);
+    setResult(entry.result);
+    setAnswers({});
+    setShowHistory(false);
+    setNotice("Saved brief reopened.");
+  }
+
+  function deleteHistory(id) {
+    setHistory(previous => previous.filter(item => item.id !== id));
+  }
+
+  function downloadBrief() {
+    if (!result) return;
+
+    const content = [
+      "BRIEFREADY - PROJECT BRIEF",
+      "",
+      "Original Client Request:",
+      request,
+      "",
+      result.project_brief || "",
+      "",
+      "CONFIRMED REQUIREMENTS",
+      ...list(result.confirmed).map(item =>
+        `- ${getItemName(item)} | Source: ${item.source || "Not provided"}`
+      ),
+      "",
+      "UNCLEAR REQUIREMENTS",
+      ...list(result.unclear).map(item => `- ${getItemName(item)}`),
+      "",
+      "MISSING DECISIONS",
+      ...list(result.missing).map(item => `- ${getItemName(item)}`),
+      "",
+      "CLIENT QUESTIONS",
+      ...list(result.questions).map(item =>
+        `- ${item.question || item}`
+      )
+    ].join("\n");
+
+    const blob = new Blob([content], {
+      type: "text/plain;charset=utf-8"
+    });
+
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+
+    link.href = url;
+    link.download = "BriefReady-Project-Brief.txt";
+    link.click();
+
+    URL.revokeObjectURL(url);
+    setNotice("Project brief downloaded.");
+  }
+
+  async function copyText() {
+    if (!result) return;
+
+    try {
+      await navigator.clipboard.writeText(
+        JSON.stringify(result, null, 2)
+      );
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setNotice("Copy failed. Please try again.");
+    }
   }
 
   const sections = [
@@ -62,11 +260,6 @@ function App() {
     { id: "vague", title: "Vague wording", icon: MessageSquare }
   ];
 
-  function list(value) {
-    if (Array.isArray(value)) return value;
-    return [];
-  }
-
   return (
     <div className="app">
       <header className="navbar">
@@ -74,9 +267,13 @@ function App() {
           <div className="brand-icon"><FileText size={21}/></div>
           <span>Brief<span className="brand-accent">Ready</span></span>
         </a>
+
         <div className="nav-right">
           <span className="ai-label"><Sparkles size={14}/> AI Powered</span>
           <span className="team-label">DUO 404</span>
+          <button className="secondary-btn" onClick={() => setShowHistory(!showHistory)}>
+            <History size={15}/> History ({history.length})
+          </button>
         </div>
       </header>
 
@@ -89,121 +286,226 @@ function App() {
           <p>Understand what your client wants, discover what's missing, and start every project with clarity.</p>
         </section>
 
-        <section className="input-card">
-          <div className="section-heading">
-            <div>
-              <h2><FileText size={19}/> Client project request</h2>
-              <p>Paste the original message received from your client.</p>
-            </div>
-            <span className="step-label">STEP 01</span>
-          </div>
-
-          <textarea
-            value={request}
-            onChange={e => setRequest(e.target.value)}
-            placeholder="Example: Build a modern website with login, payment functionality and deliver it quickly..."
-          />
-
-          <div className="input-footer">
-            <button className="example-btn" onClick={() => setRequest(example)}>
-              Use example request
-            </button>
-            <span>{request.length} characters</span>
-          </div>
-
-          <button className="analyze-btn" onClick={analyseRequest} disabled={loading}>
-            <Sparkles size={18}/>
-            {loading ? "Analysing request..." : "Analyse Request"}
-          </button>
-        </section>
-
-        {result && (
+        {showHistory ? (
           <section className="results">
             <div className="results-heading">
               <div>
-                <span className="step-label">STEP 02</span>
-                <h2>Your requirement analysis</h2>
-                <p>Review the extracted information and refine your project brief.</p>
+                <h2><History size={20}/> Saved brief history</h2>
+                <p>Reopen your recent project analyses.</p>
               </div>
-              <button className="secondary-btn" onClick={() => setResult(null)}>
-                <RotateCcw size={15}/> New analysis
+              <button className="secondary-btn" onClick={() => setShowHistory(false)}>
+                <ArrowLeft size={15}/> Back
               </button>
             </div>
 
-            <div className="stats">
-              {sections.map(s => {
-                const Icon = s.icon;
-                return (
-                  <div className="stat-card" key={s.id}>
-                    <Icon size={20}/>
-                    <strong>{list(result[s.id]).length}</strong>
-                    <span>{s.title}</span>
-                  </div>
-                );
-              })}
-            </div>
-
-            <div className="original-card">
-              <h3>Original client request</h3>
-              <p>{request}</p>
-            </div>
-
-            <div className="tabs">
-              {["all", "confirmed", "unclear", "missing", "vague"].map(t => (
-                <button className={activeTab === t ? "tab active" : "tab"}
-                  onClick={() => setActiveTab(t)} key={t}>
-                  {t === "all" ? "All results" : t}
-                </button>
-              ))}
-            </div>
-
-            <div className="analysis-grid">
-              {sections.filter(s => activeTab === "all" || activeTab === s.id).map(s => {
-                const Icon = s.icon;
-                return (
-                  <div className={`analysis-card ${s.id}`} key={s.id}>
-                    <h3><Icon size={18}/> {s.title}</h3>
-                    {list(result[s.id]).length ? list(result[s.id]).map((item, i) => (
-                      <div className="analysis-item" key={i}>
-                        <strong>{typeof item === "string" ? item : item.item || item.requirement || item.phrase}</strong>
-                        {typeof item === "object" && <p>{item.reason || item.explanation || item.source || ""}</p>}
-                      </div>
-                    )) : <p className="empty">No items identified.</p>}
-                  </div>
-                );
-              })}
-            </div>
-
-            <div className="original-card">
-              <h3><FileText size={18}/> Editable project brief</h3>
-              <textarea
-                className="brief-editor"
-                value={result.project_brief || ""}
-                onChange={e => updateBrief(e.target.value)}
-              />
-            </div>
-
-            <div className="output-grid">
-              <div className="output-card">
-                <h3><ClipboardList size={18}/> Deliverables checklist</h3>
-                {list(result.checklist).map((item, i) => (
-                  <label className="check-item" key={i}>
-                    <input type="checkbox"/> {typeof item === "string" ? item : item.item}
-                  </label>
-                ))}
-              </div>
-              <div className="output-card">
-                <h3><MessageSquare size={18}/> Questions for the client</h3>
-                {list(result.questions).map((q, i) => (
-                  <p className="question-item" key={i}>{i + 1}. {typeof q === "string" ? q : q.question}</p>
-                ))}
-              </div>
-            </div>
-
-            <button className="analyze-btn copy-btn" onClick={copyText}>
-              <Copy size={17}/> {copied ? "Copied!" : "Copy complete analysis"}
-            </button>
+            {history.length === 0 ? (
+              <p className="empty">No saved briefs yet. Analyse a project request to get started.</p>
+            ) : (
+              history.map(entry => (
+                <div className="analysis-item" key={entry.id}>
+                  <strong>{entry.request.slice(0, 120)}</strong>
+                  <p>{entry.savedAt}</p>
+                  <button className="secondary-btn" onClick={() => openHistory(entry)}>
+                    <FileText size={15}/> Open brief
+                  </button>
+                  <button className="secondary-btn" onClick={() => deleteHistory(entry.id)}>
+                    <Trash2 size={15}/> Delete
+                  </button>
+                </div>
+              ))
+            )}
           </section>
+        ) : (
+          <>
+            <section className="input-card">
+              <div className="section-heading">
+                <div>
+                  <h2><FileText size={19}/> Client project request</h2>
+                  <p>Paste the original message received from your client.</p>
+                </div>
+                <span className="step-label">STEP 01</span>
+              </div>
+
+              <textarea
+                value={request}
+                onChange={e => setRequest(e.target.value)}
+                placeholder="Example: Build a modern website with login, payment functionality and deliver it quickly..."
+              />
+
+              <div className="input-footer">
+                <button className="example-btn" onClick={() => setRequest(example)}>
+                  Use example request
+                </button>
+                <span>{request.length} characters</span>
+              </div>
+
+              <button className="analyze-btn" onClick={analyseRequest} disabled={loading}>
+                <Sparkles size={18}/>
+                {loading ? "Analysing request..." : "Analyse Request"}
+              </button>
+            </section>
+
+            {notice && <p role="status" className="empty">{notice}</p>}
+
+            {result && (
+              <section className="results">
+                <div className="results-heading">
+                  <div>
+                    <span className="step-label">STEP 02</span>
+                    <h2>Your requirement analysis</h2>
+                    <p>Review, answer questions and refine your project brief.</p>
+                  </div>
+                  <button className="secondary-btn" onClick={() => {
+                    setResult(null);
+                    setNotice("");
+                  }}>
+                    <RotateCcw size={15}/> New analysis
+                  </button>
+                </div>
+
+                <div className="stats">
+                  {sections.map(section => {
+                    const Icon = section.icon;
+                    return (
+                      <div className="stat-card" key={section.id}>
+                        <Icon size={20}/>
+                        <strong>{list(result[section.id]).length}</strong>
+                        <span>{section.title}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="original-card">
+                  <h3>Original client request</h3>
+                  <p>{request}</p>
+                </div>
+
+                <div className="tabs">
+                  {["all", "confirmed", "unclear", "missing", "vague"].map(tab => (
+                    <button
+                      className={activeTab === tab ? "tab active" : "tab"}
+                      onClick={() => setActiveTab(tab)}
+                      key={tab}
+                    >
+                      {tab === "all" ? "All results" : tab}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="analysis-grid">
+                  {sections
+                    .filter(section => activeTab === "all" || activeTab === section.id)
+                    .map(section => {
+                      const Icon = section.icon;
+
+                      return (
+                        <div className={`analysis-card ${section.id}`} key={section.id}>
+                          <h3><Icon size={18}/> {section.title}</h3>
+
+                          {list(result[section.id]).length ? (
+                            list(result[section.id]).map((item, index) => (
+                              <div className="analysis-item" key={item.id || index}>
+                                <strong>{getItemName(item)}</strong>
+                                {typeof item === "object" && (
+                                  <>
+                                    <p>{item.reason || item.explanation || ""}</p>
+                                    {section.id === "confirmed" && item.source && (
+                                      <p className="source-highlight">
+                                        <strong>Source from client:</strong> “{item.source}”
+                                      </p>
+                                    )}
+                                  </>
+                                )}
+                              </div>
+                            ))
+                          ) : (
+                            <p className="empty">No items identified.</p>
+                          )}
+                        </div>
+                      );
+                    })}
+                </div>
+
+                <div className="output-card">
+                  <h3><MessageSquare size={18}/> Answer and update</h3>
+                  <p>Answer each question to confirm the related requirement.</p>
+
+                  {list(result.questions).length ? (
+                    list(result.questions).map(question => (
+                      <div className="analysis-item" key={question.id}>
+                        <strong>{question.question || question}</strong>
+                        <p>Related requirement: {question.requirement || "To be confirmed"}</p>
+
+                        <textarea
+                          value={answers[question.id] || ""}
+                          onChange={event => updateAnswer(question.id, event.target.value)}
+                          placeholder="Type the client's answer here..."
+                        />
+
+                        <button
+                          className="secondary-btn"
+                          onClick={() => submitAnswer(question)}
+                        >
+                          <Check size={15}/> Submit answer and update brief
+                        </button>
+                      </div>
+                    ))
+                  ) : (
+                    <p className="empty">All available questions have been answered.</p>
+                  )}
+                </div>
+
+                <div className="original-card">
+                  <h3><FileText size={18}/> Editable project brief</h3>
+                  <textarea
+                    className="brief-editor"
+                    value={result.project_brief || ""}
+                    onChange={event => updateBrief(event.target.value)}
+                  />
+                </div>
+
+                <div className="output-grid">
+                  <div className="output-card">
+                    <h3><ClipboardList size={18}/> Deliverables checklist</h3>
+                    {list(result.checklist).length ? (
+                      list(result.checklist).map((item, index) => (
+                        <label className="check-item" key={index}>
+                          <input type="checkbox"/>
+                          {typeof item === "string" ? item : item.item}
+                        </label>
+                      ))
+                    ) : (
+                      <p className="empty">No checklist items.</p>
+                    )}
+                  </div>
+
+                  <div className="output-card">
+                    <h3><MessageSquare size={18}/> Questions for the client</h3>
+                    {list(result.questions).length ? (
+                      list(result.questions).map((question, index) => (
+                        <p className="question-item" key={question.id || index}>
+                          {index + 1}. {question.question || question}
+                        </p>
+                      ))
+                    ) : (
+                      <p className="empty">No pending questions.</p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="output-grid">
+                  <button className="analyze-btn" onClick={downloadBrief}>
+                    <Download size={17}/> Download project brief
+                  </button>
+
+                  <button className="analyze-btn copy-btn" onClick={copyText}>
+                    <Copy size={17}/> {copied ? "Copied!" : "Copy complete analysis"}
+                  </button>
+                </div>
+              </section>
+            )}
+          </>
         )}
 
         <section className="features">
