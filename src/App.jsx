@@ -51,6 +51,68 @@ function App() {
     return item?.item || item?.requirement || item?.phrase || "Requirement";
   }
 
+  function removeResolvedChecklistItems(checklist, requirement) {
+    const stopWords = new Set([
+      "the", "and", "for", "with", "from", "project", "confirm",
+      "define", "select", "decide", "choose", "provide", "final",
+      "details", "method", "information", "requirement", "specific",
+      "preferences", "preference", "structure", "management"
+    ]);
+    const rawWords = String(requirement || "")
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter(word => word.length > 2 && !stopWords.has(word));
+
+    // Match common wording differences between questions and checklist tasks.
+    const aliases = {
+      timeline: ["date", "deadline", "launch"],
+      delivery: ["date", "deadline", "launch"],
+      deadline: ["date", "timeline", "launch"],
+      gateway: ["payment", "payments"],
+      catalog: ["product", "products"],
+      aesthetic: ["design", "style", "visual"],
+      modern: ["design", "style"]
+    };
+    const keywords = new Set(rawWords);
+    rawWords.forEach(word => (aliases[word] || []).forEach(alias => keywords.add(alias)));
+
+    if (!keywords.size) return list(checklist);
+
+    return list(checklist).flatMap(entry => {
+      const text = getItemName(entry);
+      const parts = String(text).split(/\s+and\s+/i);
+      const remaining = parts.filter(part => {
+        const words = part.toLowerCase().split(/[^a-z0-9]+/);
+        const isActionItem = /confirm|define|select|decide|choose|specify|provide|identify|determine|establish|set|configure|select|finalize/i.test(part);
+        const matchesRequirement = [...keywords].some(word => words.includes(word));
+        return !(isActionItem && matchesRequirement);
+      });
+      if (!remaining.length) return [];
+      if (remaining.length === parts.length) return [entry];
+      return remaining.map(part => typeof entry === "string" ? part.trim() : { ...entry, item: part.trim() });
+    });
+  }
+
+  function buildCurrentStatus(data) {
+    const confirmed = list(data.confirmed).map(item => `- ${getItemName(item)}`);
+    const unresolved = [
+      ...list(data.unclear).map(item => `- ${getItemName(item)} (unclear)`),
+      ...list(data.missing).map(item => `- ${getItemName(item)} (missing decision)`),
+      ...list(data.vague).map(item => `- ${getItemName(item)} (needs clearer wording)`)
+    ];
+    return [
+      "CURRENT STATUS (updated after client answers)",
+      "",
+      "Confirmed:",
+      ...(confirmed.length ? confirmed : ["- None yet."]),
+      "",
+      "Still requiring attention:",
+      ...(unresolved.length ? unresolved : ["- No unresolved items currently identified."]),
+      "",
+      `Pending client questions: ${list(data.questions).length}`
+    ].join("\n");
+  }
+
   function saveToHistory(data, originalRequest) {
     const entry = {
       id: Date.now(),
@@ -140,26 +202,34 @@ function App() {
         newRequirement
       ];
 
-      if (question.category === "unclear") {
-        updated.unclear = unclear.filter(item =>
-          getItemName(item).toLowerCase() !==
-          (question.requirement || "").toLowerCase()
-        );
-      }
+      const answeredRequirement = String(
+        question.requirement || question.question || ""
+      ).trim().toLowerCase();
+      const isAnsweredItem = item =>
+        getItemName(item).trim().toLowerCase() !== answeredRequirement;
 
-      if (question.category === "missing") {
-        updated.missing = missing.filter(item =>
-          getItemName(item).toLowerCase() !==
-          (question.requirement || "").toLowerCase()
-        );
-      }
+      // Once the client answers, remove that item from every unresolved category.
+      updated.unclear = unclear.filter(isAnsweredItem);
+      updated.missing = missing.filter(isAnsweredItem);
+      updated.vague = list(previous.vague).filter(isAnsweredItem);
 
       updated.questions = list(previous.questions).filter(
         item => item.id !== question.id
       );
 
-      updated.project_brief =
-        `${previous.project_brief || ""}\n\nConfirmed through client answer:\n- ${question.requirement || question.question}: ${answer}`;
+      updated.checklist = removeResolvedChecklistItems(
+        previous.checklist,
+        question.requirement || question.question
+      );
+
+      const previousBrief = String(previous.project_brief || "")
+        .split("\n\nCURRENT STATUS (updated after client answers)")[0]
+        .trim();
+      updated.project_brief = [
+        previousBrief,
+        `Confirmed through client answer:\\n- ${question.requirement || question.question}: ${answer}`,
+        buildCurrentStatus(updated)
+      ].filter(Boolean).join("\n\n");
 
       saveToHistory(updated, request);
 
